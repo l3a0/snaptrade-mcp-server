@@ -197,7 +197,15 @@ def _format_response(data: Any) -> str:
 
 
 def _clean_error(e: Exception) -> str:
-    """Extract a concise error message from SDK exceptions."""
+    """Extract a concise error message from SDK exceptions, without any address's query.
+
+    A failed connection quotes the request's address, and a reply may too. SnapTrade takes the
+    user's secret there, so everything after the question mark is left out.
+    """
+    return re.sub(r"\?\S*=\S*", "", _error_text(e))
+
+
+def _error_text(e: Exception) -> str:
     msg = str(e)
     # SDK exceptions include full HTTP response — extract just the body
     if "HTTP response body:" in msg:
@@ -207,12 +215,11 @@ def _clean_error(e: Exception) -> str:
             body = ast.literal_eval(body_str)
             detail = body.get("detail", body_str)
             code = body.get("code", "")
-            return f"{detail} (code: {code})" if code else detail
+            return f"{detail} (code: {code})" if code else str(detail)
         except Exception:
             pass
-    # Fallback: first line only. A failed connection quotes the request's address, and SnapTrade
-    # takes the user's secret there, so everything after the question mark is left out.
-    return re.sub(r"\?\S*=\S*", "", msg.split("\n")[0])
+    # Fallback: first line only
+    return msg.split("\n")[0]
 
 
 # ---------------------------------------------------------------------------
