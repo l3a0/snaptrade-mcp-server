@@ -1,13 +1,17 @@
 """Focused unit tests for server-side behavior."""
 
+import asyncio
 import json
+from datetime import date
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
 
 import snaptrade_mcp.server as server
 from snaptrade_mcp.server import (
+    snaptrade_get_activities,
     snaptrade_get_option_positions,
     snaptrade_portfolio_summary,
     snaptrade_setup,
@@ -162,6 +166,40 @@ def test_snaptrade_get_option_positions_calls_sdk() -> None:
     assert result["account_id"] == "acct-1"
     assert isinstance(result["option_positions"], list)
     assert result["option_positions"][0]["units"] == 2
+
+
+def _activities(**asked: str) -> tuple[Mock, dict[str, Any]]:
+    fake_client = Mock()
+    get = fake_client.transactions_and_reporting.get_activities
+    get.return_value = [{"id": "fill-1"}]
+    client_patch, user_patch = _patch_creds(fake_client)
+    with client_patch, user_patch:
+        return get, json.loads(snaptrade_get_activities(account_id="acct-1", **asked))
+
+
+def test_activities_without_a_start_date_are_the_whole_history() -> None:
+    get, result = _activities()
+    get.assert_called_once_with(user_id="uid", user_secret="usecret", accounts="acct-1")
+    assert result == {"account_id": "acct-1", "activities": [{"id": "fill-1"}]}
+
+
+def test_activities_from_a_start_date_say_so_in_the_reply() -> None:
+    get, result = _activities(start_date="2026-12-01")
+    get.assert_called_once_with(
+        user_id="uid", user_secret="usecret", accounts="acct-1", start_date=date(2026, 12, 1),
+    )
+    assert result["start_date"] == "2026-12-01"
+
+
+def test_a_start_date_that_is_not_a_date_never_returns_the_whole_history() -> None:
+    with pytest.raises(ValueError):
+        _activities(start_date="last week")
+
+
+def test_every_tool_but_setup_is_marked_read_only() -> None:
+    tools = {tool.name: tool.annotations for tool in asyncio.run(server.mcp.list_tools())}
+    unmarked = {name for name, marks in tools.items() if not (marks and marks.readOnlyHint)}
+    assert unmarked == {"snaptrade_setup"}
 
 
 def test_portfolio_summary_includes_option_positions() -> None:

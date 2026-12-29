@@ -60,12 +60,14 @@ here as this is a demo project.
 import json
 import os
 import webbrowser
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
 from snaptrade_client.client import SnapTrade  # pyright: ignore[reportMissingTypeStubs]
@@ -213,7 +215,12 @@ def _clean_error(e: Exception) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+# Tells a client that a tool changes nothing, so it can run several without asking about each.
+# snaptrade_setup has no mark, because it registers a user and opens a browser.
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
+
+
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_list_accounts() -> str:
     """List all connected brokerage accounts.
 
@@ -237,7 +244,7 @@ def snaptrade_list_accounts() -> str:
     return _format_response({"accounts": accounts, "count": len(accounts)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_get_balance(account_id: str) -> str:
     """Get cash balances for a specific brokerage account.
 
@@ -255,7 +262,7 @@ def snaptrade_get_balance(account_id: str) -> str:
     return _format_response({"account_id": account_id, "balances": _serialize(response)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_get_positions(account_id: str) -> str:
     """Get current holdings (stocks, ETFs, etc.) for a specific account.
 
@@ -273,7 +280,7 @@ def snaptrade_get_positions(account_id: str) -> str:
     return _format_response({"account_id": account_id, "positions": _serialize(response)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_get_option_positions(account_id: str) -> str:
     """Get option contract holdings (calls and puts) for a specific account.
 
@@ -300,7 +307,7 @@ def snaptrade_get_option_positions(account_id: str) -> str:
     return _format_response({"account_id": account_id, "option_positions": _serialize(response)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_get_orders(account_id: str, status: str = "all") -> str:
     """Get order history for a specific account.
 
@@ -324,25 +331,30 @@ def snaptrade_get_orders(account_id: str, status: str = "all") -> str:
     return _format_response({"account_id": account_id, "status_filter": status, "orders": _serialize(response)})
 
 
-@mcp.tool()
-def snaptrade_get_activities(account_id: str) -> str:
+@mcp.tool(annotations=READ_ONLY)
+def snaptrade_get_activities(account_id: str, start_date: str | None = None) -> str:
     """Get transaction history (dividends, fees, transfers) for an account.
 
     Args:
         account_id: The account ID (get this from snaptrade_list_accounts).
+        start_date: Leave out activity from before this day, given as YYYY-MM-DD.
+            Without it the reply is the whole history, which can be several megabytes.
 
     Returns activities like dividends received, fees charged, deposits, etc.
     """
+    since = {"start_date": date.fromisoformat(start_date)} if start_date else {}
     client, _ = _get_client()
     user_id, user_secret = _get_user()
 
     response = client.transactions_and_reporting.get_activities(
-        user_id=user_id, user_secret=user_secret, accounts=account_id,
+        user_id=user_id, user_secret=user_secret, accounts=account_id, **since,
     )
-    return _format_response({"account_id": account_id, "activities": _serialize(response)})
+    # A reply that starts part way says so, so nobody takes it for the whole history.
+    asked = {"start_date": start_date} if start_date else {}
+    return _format_response({"account_id": account_id, **asked, "activities": _serialize(response)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_portfolio_summary() -> str:
     """Get a complete portfolio overview — all accounts with balances and positions.
 
@@ -403,7 +415,7 @@ def snaptrade_portfolio_summary() -> str:
     return _format_response({"portfolio": portfolio, "account_count": len(portfolio)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_search_symbols(query: str) -> str:
     """Search for stocks, ETFs, or other securities by name or ticker symbol.
 
@@ -420,7 +432,7 @@ def snaptrade_search_symbols(query: str) -> str:
     return _format_response({"query": query, "results": _serialize(response)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_list_brokerages() -> str:
     """List all brokerages supported by SnapTrade.
 
@@ -445,7 +457,7 @@ def snaptrade_list_brokerages() -> str:
     return _format_response({"brokerages": summary, "count": len(summary)})
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_ONLY)
 def snaptrade_check_status() -> str:
     """Check if the SnapTrade API is reachable and credentials are valid.
 
