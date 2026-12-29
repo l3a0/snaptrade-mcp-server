@@ -239,3 +239,27 @@ def test_portfolio_summary_handles_options_error() -> None:
     entry = result["portfolio"][0]
     assert "error" in entry["option_positions"]
     assert entry["balances"] == {"cash": 1000}
+
+
+@pytest.mark.parametrize("tool", ["snaptrade_get_activities", "snaptrade_check_status"])
+def test_a_failed_connection_does_not_give_away_the_user_secret(tool: str, tmp_path: Path) -> None:
+    """The library quotes the request's address, and the secret is in it."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"user_id": "u", "user_secret": "planted"}))
+    failure = ConnectionError(
+        "HTTPSConnectionPool(host='api.snaptrade.com', port=443): Max retries exceeded with "
+        "url: /api/v1/activities?userId=u&userSecret=planted&clientId=c (Caused by a timeout)"
+    )
+    client = Mock()
+    client.transactions_and_reporting.get_activities.side_effect = failure
+    client.api_status.check.side_effect = failure
+    client.account_information.list_user_accounts.side_effect = failure
+    arguments = {"account_id": "a"} if tool == "snaptrade_get_activities" else {}
+    with patch("snaptrade_mcp.server.CONFIG_PATH", config):
+        with patch("snaptrade_mcp.server._get_client", return_value=(client, "c")):
+            try:
+                said = str(asyncio.run(server.mcp.call_tool(tool, arguments)))
+            except Exception as error:
+                said = str(error)
+    assert "Max retries exceeded" in said
+    assert "planted" not in said
