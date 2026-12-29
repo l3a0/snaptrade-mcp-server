@@ -21,6 +21,7 @@ import pytest
 
 from snaptrade_mcp.server import (
     snaptrade_check_status,
+    snaptrade_get_activities,
     snaptrade_get_option_positions,
     snaptrade_list_accounts,
     snaptrade_list_brokerages,
@@ -133,3 +134,18 @@ def test_portfolio_summary_includes_option_positions_key() -> None:
         assert "option_positions" in entry
 
 
+def test_activities_from_a_date_match_filtering_the_whole_history() -> None:
+    accounts = json.loads(snaptrade_list_accounts())["accounts"]
+    checked = 0
+    for account in accounts:
+        whole = json.loads(snaptrade_get_activities(account["id"]))["activities"]
+        days = sorted({row["trade_date"][:10] for row in whole if row.get("trade_date")})
+        if not days:
+            continue
+        since = days[len(days) // 2]
+        recent = json.loads(snaptrade_get_activities(account["id"], start_date=since))["activities"]
+        expected = [row["id"] for row in whole if (row.get("trade_date") or "")[:10] >= since]
+        assert sorted(row["id"] for row in recent) == sorted(expected)
+        checked += 1
+    if not checked:
+        pytest.skip("the paper account has no activity to compare")
