@@ -1,7 +1,7 @@
 """
 SnapTrade MCP Server — read-only brokerage data for AI agents.
 
-Exposes 10 tools, 2 resources, and 2 prompt templates via the Model Context
+Exposes 11 tools, 2 resources, and 3 prompt templates via the Model Context
 Protocol. Supports two transport modes: STDIO (default, for local clients like
 Claude Code and Cursor) and streamable-http (for remote clients like ChatGPT,
 with OAuth 2.0 authentication). Works with any MCP-compatible client.
@@ -57,19 +57,26 @@ anything handling financial data (SOC 2, PCI-DSS) but intentionally absent
 here as this is a demo project.
 """
 
+import functools
 import json
+import logging
 import os
+import re
 import webbrowser
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 from pydantic import AnyHttpUrl
 
+from snaptrade_client.client import SnapTrade  # pyright: ignore[reportMissingTypeStubs]
+
 from snaptrade_mcp.oauth_provider import SimpleOAuthProvider
-from snaptrade_mcp.snaptrade_client import SnapTrade
 
 # ---------------------------------------------------------------------------
 # Server setup
@@ -123,7 +130,7 @@ mcp = FastMCP(
 CONFIG_PATH = Path.home() / ".snaptrade" / "config.json"
 
 
-def _get_client() -> tuple[SnapTrade, str]:
+def _get_client() -> tuple[Any, str]:
     """Initialize SnapTrade client from environment variables."""
     # Note: Do not pass these as inline command-line assignments (e.g.
     # SNAPTRADE_CLIENT_ID=abc python server.py) — command-line args are visible
@@ -190,7 +197,15 @@ def _format_response(data: Any) -> str:
 
 
 def _clean_error(e: Exception) -> str:
-    """Extract a concise error message from SDK exceptions."""
+    """Extract a concise error message from SDK exceptions, without any address's query.
+
+    A failed connection quotes the request's address, and a reply may too. SnapTrade takes the
+    user's secret there, so everything after the question mark is left out.
+    """
+    return re.sub(r"\?\S*=\S*", "", _error_text(e))
+
+
+def _error_text(e: Exception) -> str:
     msg = str(e)
     # SDK exceptions include full HTTP response — extract just the body
     if "HTTP response body:" in msg:
@@ -200,7 +215,7 @@ def _clean_error(e: Exception) -> str:
             body = ast.literal_eval(body_str)
             detail = body.get("detail", body_str)
             code = body.get("code", "")
-            return f"{detail} (code: {code})" if code else detail
+            return f"{detail} (code: {code})" if code else str(detail)
         except Exception:
             pass
     # Fallback: first line only
@@ -212,7 +227,33 @@ def _clean_error(e: Exception) -> str:
 # ---------------------------------------------------------------------------
 
 
-@mcp.tool()
+# urllib3 warns about each retry with the whole address, which holds the user's secret.
+logging.getLogger("urllib3").setLevel(logging.ERROR)
+
+
+def _tool(annotations: ToolAnnotations | None = None) -> Callable[[Any], Any]:
+    """Register a tool whose errors reach the client without the request's address."""
+
+    def register(fn: Any) -> Any:
+        @functools.wraps(fn)
+        def safe(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except Exception as e:
+                raise RuntimeError(_clean_error(e)) from None
+
+        mcp.tool(annotations=annotations)(safe)
+        return fn
+
+    return register
+
+
+# Tells a client that a tool changes nothing, so it can run several without asking about each.
+# snaptrade_setup has no mark, because it registers a user and opens a browser.
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
+
+
+@_tool(READ_ONLY)
 def snaptrade_list_accounts() -> str:
     """List all connected brokerage accounts.
 
@@ -236,7 +277,7 @@ def snaptrade_list_accounts() -> str:
     return _format_response({"accounts": accounts, "count": len(accounts)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_get_balance(account_id: str) -> str:
     """Get cash balances for a specific brokerage account.
 
@@ -254,7 +295,7 @@ def snaptrade_get_balance(account_id: str) -> str:
     return _format_response({"account_id": account_id, "balances": _serialize(response)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_get_positions(account_id: str) -> str:
     """Get current holdings (stocks, ETFs, etc.) for a specific account.
 
@@ -272,7 +313,34 @@ def snaptrade_get_positions(account_id: str) -> str:
     return _format_response({"account_id": account_id, "positions": _serialize(response)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
+def snaptrade_get_option_positions(account_id: str) -> str:
+    """Get option contract holdings (calls and puts) for a specific account.
+
+    Args:
+        account_id: The account ID (get this from snaptrade_list_accounts).
+
+    Returns option positions with OCC-format ticker (the standardized 21-character
+    option symbol defined by the Options Clearing Corporation, e.g.
+    "AAPL  240119C00150000"), strike, expiration, call/put type,
+    units (positive = long, negative = short), price per share, and average cost.
+    Does not include Greeks or implied volatility — SnapTrade's options-chain and
+    strategy-quote endpoints (the only sources for delta/gamma/theta/vega/rho/IV)
+    return HTTP 500 across every brokerage we tested as of 2026-04, so they are
+    intentionally not exposed by this server.
+
+    Note: the underlying data is cached by SnapTrade and may lag real-time.
+    """
+    client, _ = _get_client()
+    user_id, user_secret = _get_user()
+
+    response = client.options.list_option_holdings(
+        user_id=user_id, user_secret=user_secret, account_id=account_id,
+    )
+    return _format_response({"account_id": account_id, "option_positions": _serialize(response)})
+
+
+@_tool(READ_ONLY)
 def snaptrade_get_orders(account_id: str, status: str = "all") -> str:
     """Get order history for a specific account.
 
@@ -296,25 +364,30 @@ def snaptrade_get_orders(account_id: str, status: str = "all") -> str:
     return _format_response({"account_id": account_id, "status_filter": status, "orders": _serialize(response)})
 
 
-@mcp.tool()
-def snaptrade_get_activities(account_id: str) -> str:
+@_tool(READ_ONLY)
+def snaptrade_get_activities(account_id: str, start_date: str | None = None) -> str:
     """Get transaction history (dividends, fees, transfers) for an account.
 
     Args:
         account_id: The account ID (get this from snaptrade_list_accounts).
+        start_date: Leave out activity from before this day, given as YYYY-MM-DD.
+            Without it the reply is the whole history, which can be several megabytes.
 
     Returns activities like dividends received, fees charged, deposits, etc.
     """
+    since = {"start_date": date.fromisoformat(start_date)} if start_date else {}
     client, _ = _get_client()
     user_id, user_secret = _get_user()
 
     response = client.transactions_and_reporting.get_activities(
-        user_id=user_id, user_secret=user_secret, accounts=account_id,
+        user_id=user_id, user_secret=user_secret, accounts=account_id, **since,
     )
-    return _format_response({"account_id": account_id, "activities": _serialize(response)})
+    # A reply that starts part way says so, so nobody takes it for the whole history.
+    asked = {"start_date": start_date} if start_date else {}
+    return _format_response({"account_id": account_id, **asked, "activities": _serialize(response)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_portfolio_summary() -> str:
     """Get a complete portfolio overview — all accounts with balances and positions.
 
@@ -362,12 +435,20 @@ def snaptrade_portfolio_summary() -> str:
         except Exception as e:
             entry["positions"] = {"error": _clean_error(e)}
 
+        try:
+            opts = client.options.list_option_holdings(
+                user_id=user_id, user_secret=user_secret, account_id=acct_id,
+            )
+            entry["option_positions"] = _serialize(opts)
+        except Exception as e:
+            entry["option_positions"] = {"error": _clean_error(e)}
+
         portfolio.append(entry)
 
     return _format_response({"portfolio": portfolio, "account_count": len(portfolio)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_search_symbols(query: str) -> str:
     """Search for stocks, ETFs, or other securities by name or ticker symbol.
 
@@ -377,16 +458,14 @@ def snaptrade_search_symbols(query: str) -> str:
     Returns matching symbols with exchange and security type info.
     """
     client, _ = _get_client()
-    user_id, user_secret = _get_user()
 
-    response = client.reference_data.symbol_search_user_account(
-        user_id=user_id, user_secret=user_secret,
+    response = client.reference_data.get_symbols(
         body={"substring": query},
     )
     return _format_response({"query": query, "results": _serialize(response)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_list_brokerages() -> str:
     """List all brokerages supported by SnapTrade.
 
@@ -411,7 +490,7 @@ def snaptrade_list_brokerages() -> str:
     return _format_response({"brokerages": summary, "count": len(summary)})
 
 
-@mcp.tool()
+@_tool(READ_ONLY)
 def snaptrade_check_status() -> str:
     """Check if the SnapTrade API is reachable and credentials are valid.
 
@@ -447,7 +526,7 @@ def snaptrade_check_status() -> str:
     return _format_response(result)
 
 
-@mcp.tool()
+@_tool()
 def snaptrade_setup() -> str:
     """Generate a URL to connect a new brokerage account via SnapTrade.
 
@@ -595,6 +674,27 @@ def analyze_portfolio() -> str:
         "4. **Diversification score** — how well-diversified am I?\n"
         "5. **Observations** — anything notable about my holdings?\n\n"
         "Present the data in clean tables. Be specific with numbers."
+    )
+
+
+@mcp.prompt()
+def analyze_options() -> str:
+    """Analyze the user's options positions for risk, exposure, and upcoming expirations."""
+    return (
+        "Please analyze my options positions. Use snaptrade_portfolio_summary to "
+        "find accounts with option holdings, then for each account call "
+        "snaptrade_get_option_positions. Provide:\n\n"
+        "1. **Open positions** — contract, strike, expiry, quantity, and whether the "
+        "position is long (bought, units > 0) or short (sold/written, units < 0)\n"
+        "2. **Expiration timeline** — which contracts expire this week / month\n"
+        "3. **Directional exposure** — net bullish/bearish bias from the book\n"
+        "4. **Notable risks** — short premium with earnings coming up, assignment risk, etc.\n"
+        "5. **Observations** — anything unusual or worth flagging\n\n"
+        "Greeks and implied volatility are not available — SnapTrade's chain and "
+        "strategy-quote endpoints are unreliable across brokerages, so reason from "
+        "strike, expiry, and long/short direction rather than asking for "
+        "delta/theta/IV.\n\n"
+        "Be specific with numbers. Do not suggest trades — this is read-only analysis."
     )
 
 

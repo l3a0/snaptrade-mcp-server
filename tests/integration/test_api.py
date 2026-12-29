@@ -21,6 +21,8 @@ import pytest
 
 from snaptrade_mcp.server import (
     snaptrade_check_status,
+    snaptrade_get_activities,
+    snaptrade_get_option_positions,
     snaptrade_list_accounts,
     snaptrade_list_brokerages,
     snaptrade_portfolio_summary,
@@ -99,3 +101,51 @@ def test_setup_returns_status() -> None:
     """snaptrade_setup opens a browser locally and returns a status field."""
     result = json.loads(snaptrade_setup())
     assert "status" in result
+
+
+def _first_account_id() -> str:
+    accounts = json.loads(snaptrade_list_accounts()).get("accounts", [])
+    if not accounts:
+        pytest.skip("No connected brokerage accounts available.")
+    acct_id = accounts[0].get("id") or accounts[0].get("brokerage_account_id")
+    if not acct_id:
+        pytest.skip("First account has no usable ID.")
+    return acct_id
+
+
+def test_get_option_positions_returns_valid() -> None:
+    """Options holdings endpoint returns a list (empty is fine for paper accounts)."""
+    acct_id = _first_account_id()
+    result = json.loads(snaptrade_get_option_positions(account_id=acct_id))
+    assert result["account_id"] == acct_id
+    assert "option_positions" in result
+    # Some brokerages return a list directly; others may return an error dict
+    # if options are not supported. Accept either shape.
+    assert isinstance(result["option_positions"], (list, dict))
+
+
+def test_portfolio_summary_includes_option_positions_key() -> None:
+    """portfolio_summary surfaces option_positions for each account."""
+    result = json.loads(snaptrade_portfolio_summary())
+    portfolio = result.get("portfolio")
+    if not portfolio:
+        pytest.skip("No accounts in portfolio summary.")
+    for entry in portfolio:
+        assert "option_positions" in entry
+
+
+def test_activities_from_a_date_match_filtering_the_whole_history() -> None:
+    accounts = json.loads(snaptrade_list_accounts())["accounts"]
+    checked = 0
+    for account in accounts:
+        whole = json.loads(snaptrade_get_activities(account["id"]))["activities"]
+        days = sorted({row["trade_date"][:10] for row in whole if row.get("trade_date")})
+        if not days:
+            continue
+        since = days[len(days) // 2]
+        recent = json.loads(snaptrade_get_activities(account["id"], start_date=since))["activities"]
+        expected = [row["id"] for row in whole if (row.get("trade_date") or "")[:10] >= since]
+        assert sorted(row["id"] for row in recent) == sorted(expected)
+        checked += 1
+    if not checked:
+        pytest.skip("the paper account has no activity to compare")

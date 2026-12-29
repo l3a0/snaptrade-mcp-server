@@ -14,7 +14,7 @@ A read-only MCP (Model Context Protocol) server that connects AI agents to broke
 | `snaptrade_get_balance` | Cash balances for an account |
 | `snaptrade_get_positions` | Current holdings (stocks, ETFs) |
 | `snaptrade_get_orders` | Order history with filters |
-| `snaptrade_get_activities` | Transaction log (dividends, fees) |
+| `snaptrade_get_activities` | Transaction log (dividends, fees), all of it or from a start date |
 | `snaptrade_portfolio_summary` | All accounts + balances + positions in one call |
 | `snaptrade_search_symbols` | Look up stocks/ETFs by name or ticker |
 | `snaptrade_list_brokerages` | Supported brokerages |

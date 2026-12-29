@@ -25,14 +25,16 @@ classifiers = [
     "Topic :: Office/Business :: Financial :: Investment",
 ]
 dependencies = [
-    "mcp[cli]>=1.0.0",
-    "snaptrade-python-sdk>=11.0.0",
+    # The next major version of each breaks calls this code makes, so a fresh install would fail.
+    "mcp[cli]>=1.0.0,<2",
+    "snaptrade-python-sdk>=11.0.0,<12",
 ]
 
 [project.optional-dependencies]
 # Install dev extras with: pip install -e ".[dev]"
 # This is used both locally and in CI (see .github/workflows/ci.yml).
-dev = ["ruff", "pyright", "pytest", "pytest-dotenv", "pytest-cov"]
+# ruff is pinned because a later release turned on rules this code was not written to.
+dev = ["ruff==0.15.8", "pyright", "pytest", "pytest-dotenv", "pytest-cov"]
 
 [project.scripts]
 snaptrade-mcp = "snaptrade_mcp.server:main"
